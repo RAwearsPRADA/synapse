@@ -6,12 +6,10 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use std::collections::HashMap;
 
-// Используем чистый ChaCha20 без Poly1305, чтобы совпасть с Си-клиентом
 use chacha20::ChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher};
 use chacha20::cipher::generic_array::GenericArray;
 
-// Твой легендарный ключ
 const CHACHA_KEY: &[u8; 32] = b"RA_EBET_fsb_NE_SHADNO!!suki_blya";
 const NONCE_SIZE: usize = 12;
 
@@ -19,7 +17,6 @@ const NONCE_SIZE: usize = 12;
 async fn main() -> Result<(), Box<dyn Error>> {
     println!("Kal is flying. Synapse VPN Engine started!");
     
-    // Создаем туннель. Клиенты будут получать IP из этой подсети (например, 10.0.0.2, 10.0.0.3)
     let tun = TunBuilder::new()
         .name("synapse_tun0")
         .tap(false)
@@ -35,7 +32,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let socket = UdpSocket::bind(format!("0.0.0.0:{}", listen_port)).await?;
     let socket = Arc::new(socket);
 
-    // Ключ мапы должен быть ВИРТУАЛЬНЫМ IP клиента (10.0.0.X), чтобы роутить пакеты обратно из интернета
     let routing_table = Arc::new(RwLock::new(HashMap::<Ipv4Addr, SocketAddr>::new()));
     
     let key = GenericArray::from_slice(CHACHA_KEY);
@@ -43,37 +39,28 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let socket_rx = socket.clone();
     let routing_table_rx = routing_table.clone();
 
-    // --- ПОТОК ВХОДЯЩЕГО ТРАФИКА (ОТ КЛИЕНТА В ИНТЕРНЕТ) ---
     let rx_task = tokio::spawn(async move {
         let mut buf = [0u8; 65535];
         use tokio::io::AsyncWriteExt;
         loop {
             match socket_rx.recv_from(&mut buf).await {
                 Ok((len, src_addr)) => {
-                    // Пакет должен быть как минимум больше 12 байт Nonce
                     if len < NONCE_SIZE {
                         continue;
                     }
 
-                    // Разделяем на 12 байт Nonce и зашифрованный оригинальный пакет
                     let (nonce_bytes, ciphertext_bytes) = buf[..len].split_at(NONCE_SIZE);
                     let nonce = GenericArray::from_slice(nonce_bytes);
 
                     let mut packet_data = ciphertext_bytes.to_vec();
 
-                    // Инициализируем чистый потоковый шифр ChaCha20 со счетчиком 0
                     let mut cipher = ChaCha20::new(key, nonce);
                     
-                    // Расшифровываем прямо в векторе (XOR-модификация)
                     cipher.apply_keystream(&mut packet_data);
 
-                    // Проверяем, что внутри лежит валидный IP пакет (минимум 20 байт заголовка IPv4)
                     if packet_data.len() >= 20 {
-                        // ВАЖНО: Нам нужен Виртуальный Внутренний IP клиента (Src IP внутри зашифрованного пакета)
-                        // Он находится в байтах 12, 13, 14, 15 оригинального IP-заголовка пакета
                         let virtual_src_ip = Ipv4Addr::new(packet_data[12], packet_data[13], packet_data[14], packet_data[15]);
                         
-                        // Связываем его виртуальный IP (например 10.0.0.2) с его реальным SocketAddr (IP:Порт провайдера)
                         routing_table_rx.write().await.insert(virtual_src_ip, src_addr);
                     }
 
@@ -118,7 +105,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         response.extend_from_slice(&nonce_bytes);
                         response.extend_from_slice(&plaintext);
 
-                        // Кидаем зашифрованный UDP пакет обратно на комп клиента
                         if let Err(e) = socket_tx.send_to(&response, target_client).await {
                             eprintln!("Error sending response: {}", e);
                         }
