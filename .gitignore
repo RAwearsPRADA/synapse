@@ -1,0 +1,7 @@
+/server-linux/target/
+/client-windows/.vs/
+/client-windows/x64/
+/client-windows/Debug/
+/client-windows/Release/
+*.exe
+*.pdb
